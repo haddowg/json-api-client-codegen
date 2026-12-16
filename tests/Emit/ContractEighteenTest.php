@@ -30,12 +30,12 @@ final class ContractEighteenTest extends TestCase
 {
     private const array IMAGE_LINKS = ['components', 'schemas', 'ImagesResourceLinks'];
 
-    public function testTheWitnessIsAContractThisCodegenReads(): void
+    public function testTheWitnessIsNewerThanThisCodegenReads(): void
     {
         $document = SpecDocument::fromJson(self::json(), 'the witness');
 
-        self::assertSame(26, $document->contract());
-        self::assertNull(ContractCompatibility::check($document->contract()));
+        self::assertSame(54, $document->contract());
+        self::assertNotNull(ContractCompatibility::check($document->contract()));
     }
 
     public function testTheWitnessHasOnlyTheSharedLinksComponents(): void
@@ -47,8 +47,10 @@ final class ContractEighteenTest extends TestCase
         self::assertSame([
             'ArticlesResourceLinks',
             'CollectionLinks',
+            'CreditsResourceLinks',
             'DocumentLinks',
             'ImagesResourceLinks',
+            'InboxesResourceLinks',
             'Links',
             'RelatedDocumentLinks',
             'RelationshipDocumentLinks',

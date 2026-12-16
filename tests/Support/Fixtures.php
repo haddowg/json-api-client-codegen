@@ -42,6 +42,12 @@ final class Fixtures
         return self::package('json-api-witness', 'contract-witness.json');
     }
 
+    /** Core's second witness, a server using none of the structures only some documents carry. */
+    public static function witnessBaselinePath(): string
+    {
+        return self::package('json-api-witness', 'contract-witness-baseline.json');
+    }
+
     public static function witnessJson(): string
     {
         $json = \file_get_contents(self::witnessPath());

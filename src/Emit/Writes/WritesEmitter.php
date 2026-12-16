@@ -64,6 +64,7 @@ final class WritesEmitter implements Emitter
         $enums = [];
         $dates = false;
         $relations = [];
+        $narrowed = [];
         foreach ($members as $member) {
             if ($member->enum !== null && !isset($enums[$member->name])) {
                 $values = \array_map(static fn(EnumCase $case): string => \is_int($case->value) ? (string) $case->value : Php::docString($case->value), $api->enum($member->enum)->cases ?? []);
@@ -71,8 +72,11 @@ final class WritesEmitter implements Emitter
                 $enums[$member->name] = '@phpstan-type ' . Naming::alias($type, Naming::pascal($member->name) . 'Input') . ' ' . \implode('|', [$member->enum, ...$values]);
             }
             $dates = $dates || $member->dateFormat !== null;
-            if ($member->relation && !isset($relations[$member->name])) {
+            if ($member->relation && $member->sharedInput && !isset($relations[$member->name])) {
                 $relations[$member->name] = '@phpstan-type ' . $member->input . ' ' . $member->doc . ($member->nullable ? '|null' : '');
+            }
+            if ($member->relation && !$member->sharedInput) {
+                $narrowed[] = $member->input;
             }
         }
         \array_push($tags, ...\array_values($enums));
@@ -115,7 +119,7 @@ final class WritesEmitter implements Emitter
             self::ORDER,
             $tags,
             \implode("\n", $constants),
-            WriteSource::imports(\implode("\n", \array_values($relations))),
+            WriteSource::imports(\implode("\n", [...\array_values($relations), ...$narrowed])),
         );
     }
 

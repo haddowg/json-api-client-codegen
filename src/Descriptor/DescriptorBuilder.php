@@ -15,7 +15,8 @@ use haddowg\JsonApiCodegen\Spec\SpecException;
  * Everything is read structurally — a resource type is the `properties.type.const` its schema
  * declares, a collection path is the path whose create body or list response resolves to that
  * type — so nothing depends on a component being named a particular way beyond the `Resource`
- * suffix the enumeration starts from.
+ * suffix the enumeration starts from, and the write suffixes a type no response renders is found
+ * by.
  */
 final class DescriptorBuilder
 {
@@ -26,6 +27,18 @@ final class DescriptorBuilder
     private const string RESOURCE_SUFFIX = 'Resource';
 
     private const string IDENTIFIER_SUFFIX = 'ResourceIdentifier';
+
+    /**
+     * The components that name a type no response renders, by suffix, and whether the type is
+     * carried under `data` (a request document) or on the component itself (an atomic resource
+     * object).
+     */
+    private const array WRITE_COMPONENTS = [
+        'CreateRequest' => true,
+        'UpdateRequest' => true,
+        'AtomicAdd' => false,
+        'AtomicUpdate' => false,
+    ];
 
     private const string META_DOCUMENT = 'MetaDocument';
 
@@ -69,6 +82,12 @@ final class DescriptorBuilder
     /** @var array<string, string> resource schema name => JSON:API type */
     private array $wireTypes = [];
 
+    /** @var list<string> JSON:API types with no resource schema, found by a write component */
+    private array $unrendered = [];
+
+    /** @var array<string, Node> JSON:API type => the create document an action takes as its body */
+    private array $actionBodies = [];
+
     /** @var array<string, string> JSON:API type => collection path */
     private array $collectionPaths = [];
 
@@ -94,7 +113,9 @@ final class DescriptorBuilder
     private function descriptor(): ApiDescriptor
     {
         $this->collectResourceSchemas();
+        $this->collectUnrenderedTypes();
         $this->indexOperationIds();
+        $this->indexActionBodies();
         $this->scopeSchemes = $this->oauth2Schemes();
         $this->resolveCollectionPaths();
 
@@ -102,6 +123,9 @@ final class DescriptorBuilder
         foreach ($this->resourceSchemas as $name => $schema) {
             $type = $this->wireTypes[$name];
             $resources[$type] = $this->resource($type, $schema);
+        }
+        foreach ($this->unrendered as $type) {
+            $resources[$type] = $this->resource($type, null);
         }
         \ksort($resources, \SORT_STRING);
 
@@ -134,6 +158,61 @@ final class DescriptorBuilder
     }
 
     /**
+     * The types the document declares no resource schema for but takes in a write: one that is
+     * only a custom action's document input, or one whose writes answer with no resource. A
+     * server leaves out the resource schema of a type nothing renders, and the write components
+     * are then the only ones carrying its `type` const. They are consulted only for a type no
+     * resource schema names, so a document declaring every resource schema reads as it did.
+     *
+     * A type named only by a `<Type>ResourceIdentifier` is not among them: it stays a related
+     * type the document does not describe.
+     */
+    private function collectUnrenderedTypes(): void
+    {
+        foreach (self::WRITE_COMPONENTS as $suffix => $underData) {
+            foreach ($this->document->schemas() as $key => $schema) {
+                $name = (string) $key;
+                if (!\str_ends_with($name, $suffix) || $name === $suffix || !$schema->isObject()) {
+                    continue;
+                }
+                $holder = $underData ? $schema->path('properties', 'data') : $schema;
+                $const = $holder?->path('properties', 'type', 'const');
+                $type = $const !== null && $const->isString() ? $const->string() : null;
+                if ($type !== null && !\in_array($type, $this->wireTypes, true) && !\in_array($type, $this->unrendered, true)) {
+                    $this->unrendered[] = $type;
+                }
+            }
+        }
+    }
+
+    /** Whether the document describes a type, by its resource schema or its write components. */
+    private function describes(string $type): bool
+    {
+        return \in_array($type, $this->wireTypes, true) || \in_array($type, $this->unrendered, true);
+    }
+
+    /**
+     * The create document each type is taken in by an action, which is the only place a type
+     * with no create endpoint declares what a create of it accepts.
+     */
+    private function indexActionBodies(): void
+    {
+        foreach ($this->document->paths() as $key => $item) {
+            if (!\str_contains((string) $key, '/-actions/')) {
+                continue;
+            }
+            foreach (self::ACTION_METHODS as $method) {
+                $operation = $item->find($method);
+                $body = $operation === null ? null : $this->requestBodySchema($operation);
+                $sent = $this->documentPrimary($body);
+                if ($body !== null && $sent !== null) {
+                    $this->actionBodies[$sent['type']] ??= $body;
+                }
+            }
+        }
+    }
+
+    /**
      * The path each operationId is advertised under. A relation's endpoints are found by it,
      * because from contract 8 their segment is the relation's URI field name, which need not be
      * the relation's name.
@@ -161,10 +240,25 @@ final class DescriptorBuilder
         $byCreate = [];
         $byList = [];
 
+        // A singleton's related and relationship paths carry no `{id}`, and one of them reads or
+        // writes another type the way that type's collection does.
+        $singletons = [];
+        foreach ($this->resourceSchemas as $schema) {
+            $singleton = $schema->find('x-singleton');
+            if ($singleton !== null) {
+                $singletons[] = $singleton->string();
+            }
+        }
+
         foreach ($this->document->paths() as $key => $item) {
             $path = (string) $key;
             if (\str_contains($path, '{id}') || \str_contains($path, '/-actions/')) {
                 continue;
+            }
+            foreach ($singletons as $singleton) {
+                if ($path === $singleton || \str_starts_with($path, $singleton . '/')) {
+                    continue 2;
+                }
             }
 
             $post = $item->find('post');
@@ -184,7 +278,7 @@ final class DescriptorBuilder
             }
         }
 
-        foreach ($this->wireTypes as $type) {
+        foreach ([...\array_values($this->wireTypes), ...$this->unrendered] as $type) {
             $path = $byCreate[$type] ?? $byList[$type] ?? null;
             if ($path !== null) {
                 $this->collectionPaths[$type] = $path;
@@ -195,27 +289,34 @@ final class DescriptorBuilder
         }
     }
 
-    private function resource(string $type, Node $schema): ResourceDescriptor
+    /**
+     * @param Node|null $schema the type's resource schema, or null for a type no response renders,
+     *                          which then has no read attributes and only the relations a write takes
+     */
+    private function resource(string $type, ?Node $schema): ResourceDescriptor
     {
         $collection = $this->collectionPaths[$type] ?? null;
         $list = $collection === null ? null : $this->document->pathItem($collection)?->find('get');
 
         $single = $collection === null ? null : $this->document->pathItem($collection . '/{id}');
-        $create = $collection === null ? null : $this->document->pathItem($collection)?->find('post');
-        $update = $single?->find('patch');
+        $createOperation = $collection === null ? null : $this->document->pathItem($collection)?->find('post');
+        $updateOperation = $single?->find('patch');
+        // A type with no create endpoint still has create forms when an action takes its create document.
+        $create = $createOperation === null ? ($this->actionBodies[$type] ?? null) : $this->requestBodySchema($createOperation);
+        $update = $updateOperation === null ? null : $this->requestBodySchema($updateOperation);
         $writeOnly = $this->markedWriteOnly($create, $update);
-        $relations = $this->relations($type, $schema, $collection, $writeOnly, $create, $update);
+        $relations = $schema === null ? [] : $this->relations($type, $schema, $collection, $writeOnly, $create, $update);
         $actions = $collection === null ? [] : $this->actions($collection);
 
         return new ResourceDescriptor(
             $type,
-            $this->attributes($schema),
+            $schema === null ? [] : $this->attributes($schema),
             $this->writeAttributes($create),
             $this->writeAttributes($update),
             $relations,
             $collection === null ? [] : $this->operations($collection),
             $this->typePaginators[$type] ?? PaginatorDescriptor::none(),
-            $this->clientIdPolicy($collection),
+            $this->clientIdPolicy($create),
             $this->countable($list),
             \array_values(\array_diff($this->tokenEnum($list, 'include'), $writeOnly)),
             $this->tokenEnum($list, 'sort'),
@@ -223,11 +324,13 @@ final class DescriptorBuilder
             $actions,
             $this->writeRelations($create),
             $this->writeRelations($update),
-            \array_values(\array_diff($this->memberOrder($schema), $writeOnly)),
+            $schema === null ? [] : \array_values(\array_diff($this->memberOrder($schema), $writeOnly)),
             $this->writeOnlyRelations($type, $relations, $collection, $create, $update),
-            $this->declaredLinks($schema, \array_values(\array_unique(\array_map(static fn(ActionDescriptor $action): string => $action->name, \array_values($actions))))),
+            $schema === null ? [] : $this->declaredLinks($schema, \array_values(\array_unique(\array_map(static fn(ActionDescriptor $action): string => $action->name, \array_values($actions))))),
             $this->sortFamilies($list),
             $this->deprecatedSorts($list),
+            $createOperation === null && $create !== null,
+            $schema !== null,
         );
     }
 
@@ -359,7 +462,7 @@ final class DescriptorBuilder
                 \in_array($name, $required, true),
                 $this->attributeConstraints($member),
                 $description === '' ? null : $description,
-                $member->find('example')?->raw(),
+                ($member->find('examples')?->items()[0] ?? $member->find('example'))?->raw(),
             );
         }
 
@@ -373,11 +476,11 @@ final class DescriptorBuilder
      *
      * @return list<string>
      */
-    private function markedWriteOnly(?Node ...$operations): array
+    private function markedWriteOnly(?Node ...$bodies): array
     {
         $out = [];
-        foreach ($operations as $operation) {
-            foreach ($this->writeRelationships($operation)?->members() ?? [] as $key => $property) {
+        foreach ($bodies as $body) {
+            foreach ($this->writeRelationships($body)?->members() ?? [] as $key => $property) {
                 if ($property->find('writeOnly')?->bool() === true) {
                     $out[] = (string) $key;
                 }
@@ -387,14 +490,52 @@ final class DescriptorBuilder
         return \array_values(\array_unique($out));
     }
 
-    /** The `properties` of a write body's `relationships` member, or null when it declares none. */
-    private function writeRelationships(?Node $operation): ?Node
+    /**
+     * The `properties` of a write body's `relationships` member, or null when it declares none.
+     *
+     * @param Node|null $body a write's request document, see {@see requestBodySchema()}
+     */
+    private function writeRelationships(?Node $body): ?Node
     {
-        $relationships = $operation === null
-            ? null
-            : $this->requestBodySchema($operation)?->path('properties', 'data', 'properties', 'relationships');
+        $relationships = $body?->path('properties', 'data', 'properties', 'relationships');
 
         return $relationships === null ? null : $this->document->dereference($relationships)->find('properties');
+    }
+
+    /**
+     * The relationship component a write body's member stands for: its own `$ref`, or the first
+     * entry's when the write narrows the shared shape beside it in an `allOf`, as a required
+     * to-one's refusal of `null` and a clear-only to-one's refusal of anything else are written.
+     */
+    private function writtenRelationship(Node $property): Node
+    {
+        $first = $property->find('allOf')?->items()[0] ?? null;
+
+        return $this->document->follow($property)
+            ?? ($first === null ? null : $this->document->follow($first))
+            ?? $property;
+    }
+
+    /**
+     * What a write narrows a relationship's linkage to beside its reference: `null` alone, as an
+     * update that may clear a to-one but never re-point it does, or anything but `null`, as a
+     * to-one that can never be cleared does. Read from the `allOf` entries after the reference,
+     * each typing `data`.
+     */
+    private function linkageNarrowing(?Node $schema): LinkageNarrowing
+    {
+        foreach (\array_slice($schema?->find('allOf')?->items() ?? [], 1) as $part) {
+            $data = $part->path('properties', 'data');
+            $types = $data === null ? [] : $this->declaredTypes($data);
+            if ($types === ['null']) {
+                return LinkageNarrowing::NullOnly;
+            }
+            if ($types !== [] && !\in_array('null', $types, true)) {
+                return LinkageNarrowing::NonNull;
+            }
+        }
+
+        return LinkageNarrowing::None;
     }
 
     /**
@@ -407,14 +548,14 @@ final class DescriptorBuilder
      *
      * @return array<string, RelationDescriptor>
      */
-    private function writeOnlyRelations(string $type, array $readable, ?string $collection, ?Node ...$operations): array
+    private function writeOnlyRelations(string $type, array $readable, ?string $collection, ?Node $create, ?Node $update): array
     {
         $out = [];
-        foreach ($operations as $operation) {
-            foreach ($this->writeRelationships($operation)?->members() ?? [] as $key => $property) {
+        foreach ([$create, $update] as $body) {
+            foreach ($this->writeRelationships($body)?->members() ?? [] as $key => $property) {
                 $name = (string) $key;
                 if (!isset($readable[$name]) && !isset($out[$name])) {
-                    $out[$name] = $this->relation($type, $name, $this->document->dereference($property), $collection, $property);
+                    $out[$name] = $this->relation($type, $name, $this->writtenRelationship($property), $collection, $property, $create, $update);
                 }
             }
         }
@@ -431,14 +572,9 @@ final class DescriptorBuilder
      *
      * @return list<string>
      */
-    private function writeRelations(?Node $operation): array
+    private function writeRelations(?Node $body): array
     {
-        $relationships = $operation === null
-            ? null
-            : $this->requestBodySchema($operation)?->path('properties', 'data', 'properties', 'relationships');
-        $properties = $relationships === null ? null : $this->document->dereference($relationships)->find('properties');
-
-        return \array_map(static fn(int|string $key): string => (string) $key, \array_keys($properties?->members() ?? []));
+        return \array_map(static fn(int|string $key): string => (string) $key, \array_keys($this->writeRelationships($body)?->members() ?? []));
     }
 
     /**
@@ -507,13 +643,9 @@ final class DescriptorBuilder
      *
      * @return array<string, WriteAttributeDescriptor>
      */
-    private function writeAttributes(?Node $operation): array
+    private function writeAttributes(?Node $body): array
     {
-        if ($operation === null) {
-            return [];
-        }
-
-        $attributes = $this->requestBodySchema($operation)?->path('properties', 'data', 'properties', 'attributes');
+        $attributes = $body?->path('properties', 'data', 'properties', 'attributes');
         if ($attributes === null) {
             return [];
         }
@@ -619,9 +751,12 @@ final class DescriptorBuilder
      */
     private function unwrapNullable(Node $schema): Node
     {
-        if ($schema->find('type') !== null || $this->document->reference($schema) !== null) {
+        if ($this->document->reference($schema) !== null) {
             return $schema;
         }
+        // A nullable reference carries its target's `type` beside the union, so a `type` rules the
+        // union out only when the branch it keeps is not a reference.
+        $typed = $schema->find('type') !== null;
 
         foreach (['anyOf', 'oneOf'] as $keyword) {
             $branches = $schema->find($keyword)?->items();
@@ -629,7 +764,7 @@ final class DescriptorBuilder
                 continue;
             }
             $kept = \array_values(\array_filter($branches, fn(Node $branch): bool => $this->declaredTypes($branch) !== ['null']));
-            if (\count($kept) === 1 && \count($branches) === 2) {
+            if (\count($kept) === 1 && \count($branches) === 2 && (!$typed || $this->document->reference($kept[0]) !== null)) {
                 return $kept[0];
             }
         }
@@ -747,7 +882,7 @@ final class DescriptorBuilder
                 continue;
             }
             $written = $this->writeRelationships($update)?->find($name) ?? $this->writeRelationships($create)?->find($name);
-            $out[$name] = $this->relation($type, $name, $this->document->dereference($property), $collection, $written, self::deprecated($property));
+            $out[$name] = $this->relation($type, $name, $this->document->dereference($property), $collection, $written, $create, $update, self::deprecated($property));
         }
         \ksort($out, \SORT_STRING);
 
@@ -758,7 +893,7 @@ final class DescriptorBuilder
      * @param Node|null $written the relation's member in a create or update body, which carries the
      *                           pivot a write sends when no relationship endpoint does
      */
-    private function relation(string $type, string $name, Node $component, ?string $collection, ?Node $written, bool $deprecated = false): RelationDescriptor
+    private function relation(string $type, string $name, Node $component, ?string $collection, ?Node $written, ?Node $create, ?Node $update, bool $deprecated = false): RelationDescriptor
     {
         $data = $component->get('properties')->get('data');
         $cardinality = \in_array('array', $this->declaredTypes($data), true) ? Cardinality::Many : Cardinality::One;
@@ -798,6 +933,9 @@ final class DescriptorBuilder
             $cardinality === Cardinality::Many ? $this->sortFamilies($relatedGet) : [],
             $deprecated,
             $cardinality === Cardinality::Many ? $this->deprecatedSorts($relatedGet) : [],
+            $cardinality === Cardinality::One ? $this->linkageNarrowing($this->writeRelationships($create)?->find($name)) : LinkageNarrowing::None,
+            $cardinality === Cardinality::One ? $this->linkageNarrowing($this->writeRelationships($update)?->find($name)) : LinkageNarrowing::None,
+            $cardinality === Cardinality::One ? $this->linkageNarrowing($relationship?->path('patch', 'requestBody', 'content', self::JSON_API_MEDIA_TYPE, 'schema')) : LinkageNarrowing::None,
         );
     }
 
@@ -843,12 +981,13 @@ final class DescriptorBuilder
         $data = null;
         foreach (['patch', 'post'] as $method) {
             $operation = $relationship?->find($method);
-            $data = $operation === null ? null : $this->requestBodySchema($operation)?->path('properties', 'data');
+            $body = $operation?->path('requestBody', 'content', self::JSON_API_MEDIA_TYPE, 'schema');
+            $data = $body === null ? null : $this->writtenRelationship($body)->path('properties', 'data');
             if ($data !== null) {
                 break;
             }
         }
-        $data ??= $written === null ? null : $this->document->dereference($written)->path('properties', 'data');
+        $data ??= $written === null ? null : $this->writtenRelationship($written)->path('properties', 'data');
 
         $fields = $read;
         if ($data !== null) {
@@ -885,12 +1024,22 @@ final class DescriptorBuilder
         if ($allOf !== null) {
             $types = [];
             $fields = [];
+            $pivot = false;
+            $polymorphic = false;
             foreach ($allOf->items() as $entry) {
                 if ($this->document->refName($entry) !== null) {
                     $types[] = $this->identifierType($entry);
 
                     continue;
                 }
+                $union = $entry->find('oneOf');
+                if ($union !== null) {
+                    $types = [...$types, ...$this->discriminatedTypes($entry, $union)];
+                    $polymorphic = true;
+
+                    continue;
+                }
+                $pivot = $pivot || $this->pivotSchema($entry) !== null;
                 $fields = [...$fields, ...$this->pivotFields($entry, $constrained)];
             }
             if ($types === []) {
@@ -898,7 +1047,7 @@ final class DescriptorBuilder
             }
             \ksort($fields, \SORT_STRING);
 
-            return ['types' => $types, 'pivot' => true, 'pivotFields' => $fields, 'polymorphic' => false];
+            return ['types' => $types, 'pivot' => $pivot, 'pivotFields' => $fields, 'polymorphic' => $polymorphic];
         }
 
         $anyOf = $node->find('anyOf');
@@ -983,7 +1132,7 @@ final class DescriptorBuilder
     private function includedTypes(Node $operation): ?array
     {
         $schema = $this->okResponseSchema($operation);
-        $items = $schema === null ? null : $this->document->dereference($schema)->path('properties', 'included', 'items');
+        $items = $schema === null ? null : $this->documentSchema($schema)->path('properties', 'included', 'items');
         $branches = $items?->find('oneOf');
 
         return $items === null || $branches === null ? null : $this->discriminatedTypes($items, $branches);
@@ -999,6 +1148,19 @@ final class DescriptorBuilder
     }
 
     /**
+     * The pivot object an identifier's `allOf` entry declares under `meta`, which is inline or a
+     * named component listing `pivot` beside the members the server adds to each identifier. Null
+     * when the entry's `meta` carries no pivot.
+     */
+    private function pivotSchema(Node $entry): ?Node
+    {
+        $meta = $entry->path('properties', 'meta');
+        $pivot = $meta === null ? null : $this->document->dereference($meta)->path('properties', 'pivot');
+
+        return $pivot === null ? null : $this->document->dereference($pivot);
+    }
+
+    /**
      * The `meta.pivot` field shape carried by one `allOf` entry, with each field's `readOnly`
      * flag and its membership of the pivot object's `required` list. From contract 8 the pivot is
      * a `$ref` to `<Type><Rel>Pivot` on a read and `<Type><Rel>WritePivot` on a write (core ADR
@@ -1010,8 +1172,7 @@ final class DescriptorBuilder
      */
     private function pivotFields(Node $entry, bool $constrained): array
     {
-        $pivot = $entry->path('properties', 'meta', 'properties', 'pivot');
-        $pivot = $pivot === null ? null : $this->document->dereference($pivot);
+        $pivot = $this->pivotSchema($entry);
         $properties = $pivot?->find('properties');
         if ($pivot === null || $properties === null) {
             return [];
@@ -1389,19 +1550,29 @@ final class DescriptorBuilder
 
         foreach ($operation->find('parameters')?->items() ?? [] as $parameter) {
             if ($parameter->find('name')?->string() === $parameterName) {
-                $items = $parameter->path('schema', 'items');
-                $tokens = $items?->find('enum')?->strings() ?? [];
-                // A sort accepting families of keys lists its fixed keys as the enum branch of an
-                // `anyOf`, beside one `pattern` branch per family.
-                foreach ($items?->find('anyOf')?->items() ?? [] as $branch) {
-                    \array_push($tokens, ...($branch->find('enum')?->strings() ?? []));
-                }
-
-                return $tokens;
+                return self::itemTokens($parameter);
             }
         }
 
         return [];
+    }
+
+    /**
+     * The fixed tokens an array-valued query parameter's items take: their `enum`, or the enum
+     * branch of an `anyOf` that also matches keys by `pattern`, as a sort accepting families of
+     * keys and a fieldset accepting keys nested in an attribute do.
+     *
+     * @return list<string>
+     */
+    private static function itemTokens(Node $parameter): array
+    {
+        $items = $parameter->path('schema', 'items');
+        $tokens = $items?->find('enum')?->strings() ?? [];
+        foreach ($items?->find('anyOf')?->items() ?? [] as $branch) {
+            \array_push($tokens, ...($branch->find('enum')?->strings() ?? []));
+        }
+
+        return $tokens;
     }
 
     /** Whether a schema, parameter or operation is marked `deprecated`. */
@@ -1472,9 +1643,9 @@ final class DescriptorBuilder
             if ($name === 'relatedQuery') {
                 $relatedQuery = $parameter->find('x-profile')?->string();
             } elseif ($name === 'include') {
-                $includable = $parameter->path('schema', 'items', 'enum')?->strings() ?? [];
+                $includable = self::itemTokens($parameter);
             } elseif ($name !== null && \str_starts_with($name, 'fields[') && \str_ends_with($name, ']')) {
-                $fieldsets[\substr($name, \strlen('fields['), -1)] = $parameter->path('schema', 'items', 'enum')?->strings() ?? [];
+                $fieldsets[\substr($name, \strlen('fields['), -1)] = self::itemTokens($parameter);
             }
         }
 
@@ -1711,6 +1882,17 @@ final class DescriptorBuilder
             if ($name === null || !\str_starts_with($name, 'filter[') || !\str_ends_with($name, ']')) {
                 continue;
             }
+            // A filter taking its list as `filter[<key>][]` is read through its delimited
+            // `filter[<key>]` parameter, which is the form the runtime sends. Without one the
+            // client has no way to send the filter.
+            $list = $parameter->find('x-filter-list');
+            if ($list !== null) {
+                if ($list->find('delimited')?->bool() !== true) {
+                    $this->warn(\sprintf('%s takes the `%s` filter only as a `%s` list, which this codegen does not generate, so the filter is left out.', self::label($operation), $list->get('key')->string(), $name));
+                }
+
+                continue;
+            }
             $key = \substr($name, \strlen('filter['), -1);
             $schema = $parameter->find('schema');
             $out[$key] = new FilterDescriptor(
@@ -1737,11 +1919,16 @@ final class DescriptorBuilder
         \sort($required, \SORT_STRING);
 
         $items = $schema->find('items');
-        $const = $schema->find('const');
+        // A discriminator drawn from an enum is the enum's reference with the branch's `const` beside it.
+        $const = $reference->find('const') ?? $schema->find('const');
         $title = $schema->find('title');
 
+        // A reference carries its target's `type` beside it, which is the only place an enum
+        // component's JSON type is written.
+        $types = $this->declaredTypes($schema);
+
         return new ValueSchema(
-            $this->declaredTypes($schema),
+            $types === [] && $reference !== $schema ? $this->declaredTypes($reference) : $types,
             $schema->find('format')?->string(),
             $properties,
             $items === null ? null : $this->valueSchema($items, $constrained),
@@ -1780,10 +1967,9 @@ final class DescriptorBuilder
      * Whether a create accepts a client-generated id. `id: false` on the create document is the
      * projector's way of forbidding one outright.
      */
-    private function clientIdPolicy(?string $collection): ClientIdPolicy
+    private function clientIdPolicy(?Node $create): ClientIdPolicy
     {
-        $post = $collection === null ? null : $this->document->pathItem($collection)?->find('post');
-        $data = $post === null ? null : $this->requestBodySchema($post)?->path('properties', 'data');
+        $data = $create?->path('properties', 'data');
         if ($data === null) {
             return ClientIdPolicy::Forbidden;
         }
@@ -2093,7 +2279,7 @@ final class DescriptorBuilder
         $content = $operation->path('requestBody', 'content');
         $mediaTypes = \array_map(\strval(...), \array_keys($content?->members() ?? []));
         $input = match (true) {
-            $mediaTypes === [] => ActionInput::None,
+            $mediaTypes === [], $this->takesOnlyMeta($operation) => ActionInput::None,
             \in_array(self::JSON_API_MEDIA_TYPE, $mediaTypes, true) => ActionInput::Document,
             default => ActionInput::Raw,
         };
@@ -2101,7 +2287,7 @@ final class DescriptorBuilder
         [$response, $locationType] = $this->actionResponse($operation);
         $output = match (true) {
             $response === null => ActionOutput::None,
-            $this->document->refName($response) === self::META_DOCUMENT => ActionOutput::Meta,
+            $this->documentName($response) === self::META_DOCUMENT => ActionOutput::Meta,
             default => ActionOutput::Document,
         };
 
@@ -2110,7 +2296,7 @@ final class DescriptorBuilder
 
         // A body for a type the server doesn't register, or one with no create forms, is an open
         // schema with nothing to generate a signature from.
-        if ($input === ActionInput::Document && ($sent === null || !\in_array($sent['type'], $this->wireTypes, true))) {
+        if ($input === ActionInput::Document && ($sent === null || !$this->describes($sent['type']))) {
             throw SpecException::malformed(
                 $operation->path('requestBody', 'content', self::JSON_API_MEDIA_TYPE, 'schema')?->pointer() ?? $path,
                 \sprintf('to be a create document of a type the document describes, as the body of the "%s" action', $name),
@@ -2196,6 +2382,30 @@ final class DescriptorBuilder
     }
 
     /**
+     * Whether an action's only body is a JSON:API document of top-level `meta` and no `data`.
+     * The generated method sends no body, which the server refuses when it requires a member of
+     * that `meta`, so that case is reported.
+     */
+    private function takesOnlyMeta(Node $operation): bool
+    {
+        $content = $operation->path('requestBody', 'content');
+        $schema = $content?->path(self::JSON_API_MEDIA_TYPE, 'schema');
+        if ($content === null || $schema === null || \count($content->members()) !== 1) {
+            return false;
+        }
+
+        $schema = $this->document->dereference($schema);
+        if ($schema->find('x-request-meta') === null || $schema->find('allOf') !== null || $schema->path('properties', 'data') !== null) {
+            return false;
+        }
+        if (\in_array('meta', $schema->find('required')?->strings() ?? [], true)) {
+            $this->warn(\sprintf('%s requires a top-level `meta` in its request, which this codegen does not generate, so the server will refuse the generated call.', self::label($operation)));
+        }
+
+        return true;
+    }
+
+    /**
      * The resource type each 2xx JSON:API document of an action names, the `201` of the resource
      * it created among them, leaving out a location document and a meta-only one.
      *
@@ -2207,7 +2417,7 @@ final class DescriptorBuilder
         foreach ($operation->find('responses')?->members() ?? [] as $code => $response) {
             $schema = \str_starts_with((string) $code, '2') ? $response->path('content', self::JSON_API_MEDIA_TYPE, 'schema') : null;
             foreach ($schema === null ? [] : $schema->find('oneOf')?->items() ?? [$schema] as $branch) {
-                if ($this->locationType($branch) !== null || $this->document->refName($branch) === self::META_DOCUMENT) {
+                if ($this->locationType($branch) !== null || $this->documentName($branch) === self::META_DOCUMENT) {
                     continue;
                 }
                 $type = $this->documentPrimary($branch)['type'] ?? null;
@@ -2408,7 +2618,7 @@ final class DescriptorBuilder
      */
     private function documentPrimary(?Node $schema): ?array
     {
-        $data = $schema === null ? null : $this->document->dereference($schema)->path('properties', 'data');
+        $data = $schema === null ? null : $this->documentSchema($schema)->path('properties', 'data');
         if ($data === null) {
             return null;
         }
@@ -2422,11 +2632,44 @@ final class DescriptorBuilder
             : ['type' => $type, 'cardinality' => $items === null ? Cardinality::One : Cardinality::Many];
     }
 
+    /**
+     * An operation's JSON:API request document, dereferenced. A write declaring its own top-level
+     * `meta` narrows the type's request document beside it in an `allOf` marked `x-request-meta`,
+     * and is read as the document it narrows.
+     */
     private function requestBodySchema(Node $operation): ?Node
     {
         $schema = $operation->path('requestBody', 'content', self::JSON_API_MEDIA_TYPE, 'schema');
+        if ($schema === null) {
+            return null;
+        }
 
-        return $schema === null ? null : $this->document->dereference($schema);
+        return $this->documentSchema($schema);
+    }
+
+    /**
+     * A document schema, dereferenced. An operation declaring its document's own top-level `meta`
+     * narrows the shared document beside it in an `allOf`, marked `x-request-meta` on a request
+     * and `x-document-meta` on a response, and is read as the document it narrows.
+     */
+    private function documentSchema(Node $schema): Node
+    {
+        $schema = $this->document->dereference($schema);
+        $marked = $schema->find('x-request-meta') !== null || $schema->find('x-document-meta') !== null;
+        $narrowed = $marked ? $schema->find('allOf')?->items()[0] ?? null : null;
+
+        return $narrowed === null ? $schema : $this->document->dereference($narrowed);
+    }
+
+    /** The component a document schema names, seeing through a declared `meta` narrowing. */
+    private function documentName(Node $schema): ?string
+    {
+        $name = $this->document->refName($schema);
+        $target = $name === null ? null : $this->document->schema($name);
+        $marked = $target !== null && ($target->find('x-request-meta') !== null || $target->find('x-document-meta') !== null);
+        $narrowed = $marked ? $target->find('allOf')?->items()[0] ?? null : null;
+
+        return $narrowed === null ? $name : $this->document->refName($narrowed);
     }
 
     /** The JSON:API body schema of an operation's first 2xx response, dereferenced. */

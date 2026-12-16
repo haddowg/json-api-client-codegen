@@ -4,6 +4,27 @@ How each part of a `haddowg/json-api` OpenAPI document becomes generated code. T
 and the runtime under it, are described in the
 [client's documentation](https://haddowg.github.io/json-api-client/).
 
+## Types
+
+A type is a `<Type>Resource` component, read by the `type` const it declares. A server leaves that
+component out for a type no response renders, so a type with none is read from the write
+components that still carry its `type` const: `<Type>CreateRequest`, `<Type>UpdateRequest`,
+`<Type>AtomicAdd` and `<Type>AtomicUpdate`. Such a type has no read attributes, and its relations
+are the ones its writes take. A document declaring every resource schema reads exactly as it did,
+because the write components are consulted only for a type no resource schema names.
+
+A type that is only the document input of a custom action has no create endpoint, and its create
+members are read from the action's request document. It gets its `<Type>Create` and
+`<Type>CreateBuilder` and nothing that needs an endpoint: no accessor on the client, no handle, no
+update input.
+
+A type named only by a `<Type>ResourceIdentifier` is not a type of the client. An identifier is
+all the document has for a related type the server does not serve, so a relation to it reads and
+writes plain `Identifier`s.
+
+A singleton's related and relationship paths carry no `{id}`, so they are kept out of the search
+for each type's collection path.
+
 ## Pagination
 
 The page schema's `x-paginator` stamp decides the strategy and the wire key for each role. Without
@@ -34,9 +55,20 @@ it also accepts families of keys by prefix. Each family in `x-sort-families` bec
 `sortBy<Prefix>(string $suffix, bool $descending = false)` that checks the key against the family's
 pattern, and `sortRaw()` accepts a key of any family.
 
+A `fields[<type>]` parameter's members are read the same way, from its `enum` or from the `enum`
+branch of an `anyOf` that also matches keys nested in an attribute by `pattern`. The nested keys
+are not generated, so the checked `fields()` takes the type's own members.
+
 A list attribute whose `items` is an object reads as a list of array shapes, each element narrowed
 member by member, and one whose `items` is a `oneOf` as a list of the union's branch classes (see
 below). An element of the wrong shape throws `MalformedDocument`.
+
+A member an object value lists in `required` is one the server always renders, `null` included.
+The reader throws `MalformedDocument` when one is absent, even where its value may be `null`.
+
+A reference to an enum or a named shape carries the target's `type` beside it, with `null` added
+where the use is nullable. The reference is still read as the reference: a nullable enum is the
+enum or `null`, and a discriminator drawn from an enum is selected by the `const` beside it.
 
 ## Deprecation
 
@@ -134,6 +166,11 @@ of GET, PUT, PATCH and DELETE); each other method is named from the action and t
 An action that answers with a URL returns the runtime's `ActionLocation`, or a union with its
 `200` result when it declares one too. The URL is never fetched.
 
+A request or response document that declares its own top-level `meta` narrows the shared document
+beside it in an `allOf`, and is read as the document it narrows. The declared `meta` is not typed, and
+a request's can't be sent. An action whose request is a document of `meta` alone is called with no
+body.
+
 An action's result is its first 2xx JSON:API document, so one answering `201 Created` with the
 resource it created reads that resource as one answering `200` does. An action declaring both a
 `200` and a `201` document that name different types is typed by the `200`, with a warning.
@@ -155,6 +192,34 @@ reads as nullable.
 
 The links a type declares are typed through `_declaredLinks()`; every other link is read through
 the runtime's untyped `_links()` and `_link()`.
+
+### What each write takes for a relation
+
+The create and update requests are read on their own. A relation a request leaves out is not a
+member of that write's input, so setting it there is a static error and an `UnknownAttributeException`
+through the array door.
+
+A request may also narrow a to-one's linkage beside the relationship it references, in an `allOf`
+whose later entry types `data`. An update that may clear the relation but never point it at
+another resource types it `null`, and that write's input takes `null` and nothing else. A write
+that never lets the relation be cleared types it without `null`, and its input takes no `null`.
+The other write keeps the relation's usual input:
+
+```php
+People::create(['name' => 'Ada', 'mentor' => People::ref('2')]);
+People::update(['mentor' => null]);               // clears it
+People::update(['mentor' => People::ref('3')]);   // PHPStan: argument.type
+People::update()->manager(null);                  // PHPStan: argument.type, it can't be cleared
+```
+
+A to-one's `set()` is typed the same way from its own relationship `PATCH`, whose request narrows
+`data` as the update request does: `set(null $target)` where the server only clears, and no `null`
+where it never does. Each update input is the one an atomic batch records, so `$tx->update()` is
+narrowed with it.
+
+A filter the server takes as a `filter[<key>][]` list is read through its delimited
+`filter[<key>]` parameter. One with no delimited form is left out with a warning, because the
+runtime sends a list delimited.
 
 ## Atomic operations
 

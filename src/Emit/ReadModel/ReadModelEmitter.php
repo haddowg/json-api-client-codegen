@@ -451,7 +451,7 @@ final class ReadModelEmitter implements Emitter, Warns
                 . '    public static function projection(): ' . $projection . "\n    {\n        return " . $projection . "::make();\n    }\n";
         }
 
-        if ($resource->operation(OperationKind::Create) !== null) {
+        if ($resource->creatable()) {
             $create = Naming::perType($type, 'Create');
             $builder = Naming::perType($type, 'CreateBuilder');
             $members[] = Php::docblock([
@@ -996,7 +996,7 @@ final class ReadModelEmitter implements Emitter, Warns
             '@generated from `components.schemas.' . self::schema($resource->type) . '`, the `' . $value . '` branch of `' . $attribute->name . '`',
         ];
 
-        return self::valueClass($class, 'The "' . $attribute->name . '" attribute of ' . self::article($resource->type) . ' "' . $resource->type . '" resource', $shape->members, $doc, $file);
+        return self::valueClass($class, 'The "' . $attribute->name . '" attribute of ' . self::article($resource->type) . ' "' . $resource->type . '" resource', $shape->members, $doc, $file, rendersRequired: true);
     }
 
     /**
@@ -1016,7 +1016,7 @@ final class ReadModelEmitter implements Emitter, Warns
         $const = Php::docblock(['The `' . $discriminator . '` value that selects this branch.'], 4, false)
             . '    public const string ' . $constant . ' = ' . Php::string($value) . ";\n";
 
-        return self::valueClass($class, 'The "' . $attribute->name . '" attribute of ' . self::article($resource->type) . ' "' . $resource->type . '" resource', $members, $doc, $file, [$const]);
+        return self::valueClass($class, 'The "' . $attribute->name . '" attribute of ' . self::article($resource->type) . ' "' . $resource->type . '" resource', $members, $doc, $file, [$const], true);
     }
 
     /**
@@ -1027,8 +1027,9 @@ final class ReadModelEmitter implements Emitter, Warns
      * @param array<string, array{shape: Shape, required: bool}> $members
      * @param list<string>                                        $doc     the class docblock lines
      * @param list<string>                                        $before  members declared ahead of the constructor
+     * @param bool                                                $rendersRequired whether an absent required member that may be null is malformed, as it is in an attribute's value
      */
-    public static function valueClass(string $class, string $subject, array $members, array $doc, string $file, array $before = []): ClassUnit
+    public static function valueClass(string $class, string $subject, array $members, array $doc, string $file, array $before = [], bool $rendersRequired = false): ClassUnit
     {
         \uasort($members, static fn(array $a, array $b): int => (int) $b['required'] <=> (int) $a['required']);
 
@@ -1060,6 +1061,9 @@ final class ReadModelEmitter implements Emitter, Warns
             $out = $guard->variable($property . 'Value');
             $extract[] = '$' . $in . ' = $raw[' . Php::string($name) . '] ?? null;';
             $statements[] = '$' . $out . ' = null;';
+            if ($rendersRequired && $member['required']) {
+                \array_push($statements, ...$guard->rendered($memberShape, 'raw', $name));
+            }
             $statements = [...$statements, ...$guard->value($memberShape, $in, '$' . $out, $member['required'], null, $name), ''];
             $arguments[] = '$' . $out;
         }

@@ -196,6 +196,18 @@ final class CreateSource
         $resource = Naming::resource($type);
         $known = $resource . '::' . $guard;
 
+        // A write taking no member has an empty shape, and nothing to check a key against.
+        if ($arguments === []) {
+            return Php::docblock([
+                'Build the DTO from the array door. The ' . $operation . ' document of `' . $type . '` takes no member, so the array is empty.',
+                '',
+                '@param ' . Naming::alias($type, \ucfirst($operation) . 'Shape') . ' $input',
+            ], 4, false)
+                . "    public static function from(array \$input): self\n    {\n"
+                . "        return new self();\n"
+                . "    }\n";
+        }
+
         return Php::docblock([
             'Build the DTO from the array door, checking every key against the descriptor.',
             '',
@@ -209,7 +221,7 @@ final class CreateSource
             . '                throw UnknownAttributeException::for(' . Naming::base($type) . '::TYPE, (string) $member, ' . $known . ");\n"
             . "            }\n"
             . "        }\n\n"
-            . ($arguments === [] ? '' : "        // `array_key_exists`, not `??`: an explicit null clears the member, and `??` would drop it.\n")
+            . "        // `array_key_exists`, not `??`: an explicit null clears the member, and `??` would drop it.\n"
             . '        return new ' . WriteSource::call('self', $arguments, 8) . ";\n"
             . "    }\n";
     }

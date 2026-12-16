@@ -31,6 +31,11 @@ namespace haddowg\JsonApiCodegen\Descriptor;
  * `$polymorphic` says the relation's linkage is a union of identifiers, which is how a `MorphTo`
  * or `MorphToMany` is projected. From contract 16 that holds even with one member, so it is read
  * from the linkage's shape rather than inferred from how many types it names.
+ *
+ * `$createLinkage`, `$updateLinkage` and `$setLinkage` say what a to-one's create request, update
+ * request and relationship `PATCH` each narrow its linkage to. A relation a write's request
+ * leaves out is absent from {@see ResourceDescriptor::$createRelations} or `$updateRelations`
+ * instead, so no narrowing says "refused".
  */
 final class RelationDescriptor
 {
@@ -62,6 +67,9 @@ final class RelationDescriptor
         public readonly array $sortFamilies = [],
         public readonly bool $deprecated = false,
         public readonly array $deprecatedSorts = [],
+        public readonly LinkageNarrowing $createLinkage = LinkageNarrowing::None,
+        public readonly LinkageNarrowing $updateLinkage = LinkageNarrowing::None,
+        public readonly LinkageNarrowing $setLinkage = LinkageNarrowing::None,
     ) {}
 
     /** False when the related-resources read is suppressed (`withoutRelatedEndpoint()`). */

@@ -9,7 +9,8 @@ The documents the suite generates from. Two kinds:
   | Package | File read | What it is |
   | --- | --- | --- |
   | `@haddowg/json-api-symfony-specs` | `music-catalog.openapi.json` | The bundle's music-catalog example, its `default` server: the canonical codegen input. 15 resource types, worked examples on most operations, the error catalogue grouped into shapes. |
-  | `@haddowg/json-api-witness` | `contract-witness.json` | Core's contract witness: one server projecting every branch the projector can reach (raw and multi-body actions, declared links, discriminated and undiscriminated unions, sort families, deprecations, closed objects, scoped error codes). |
+  | `@haddowg/json-api-witness` | `contract-witness-baseline.json` | Core's second witness: a server using none of the structures only some documents carry, so it shows what every document has. |
+| `@haddowg/json-api-witness` | `contract-witness.json` | Core's contract witness: one server projecting every branch the projector can reach (raw and multi-body actions, declared links, discriminated and undiscriminated unions, sort families, deprecations, closed objects, scoped error codes). |
 
 - **Hand-built documents** describe what no server exports, so they stay here:
 

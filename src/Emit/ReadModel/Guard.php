@@ -73,6 +73,9 @@ final class Guard
         foreach ($members as $name => $member) {
             $name = (string) $name;
             $lines[] = '';
+            if ($member['required']) {
+                \array_push($lines, ...$this->rendered($member['shape']->merged(), $in, $name));
+            }
             \array_push($lines, ...$this->value(
                 $member['shape']->merged(),
                 $locals[$name],
@@ -84,6 +87,27 @@ final class Guard
         }
 
         return $lines;
+    }
+
+    /**
+     * The check that a required member which may be null is present in the object `$in`. The
+     * server always renders a required member, so one that is absent is malformed rather than
+     * null. Nothing for a member that can't be null, whose own guard refuses an absent value.
+     *
+     * @return list<string>
+     */
+    public function rendered(Shape $shape, string $in, string $member): array
+    {
+        if (!$shape->nullable || $shape->kind === ShapeKind::Mixed) {
+            return [];
+        }
+
+        return [
+            'if (!\array_key_exists(' . Php::string($member) . ', $' . $in . ')) {',
+            '    ' . $this->malformed($member, self::either([...self::expected($shape), 'null'])),
+            '}',
+            '',
+        ];
     }
 
     /**
@@ -145,8 +169,17 @@ final class Guard
     {
         $lines = [];
         $expected = [];
+        $checked = [];
         foreach ($shape->alternatives as $index => $alternative) {
             [$condition, $what] = self::condition($alternative, '$' . $in);
+            // An earlier arm has already taken the values a check both arms share, as an integer
+            // arm takes the integers a number arm would.
+            $checks = \explode(' || ', $condition);
+            $fresh = \array_values(\array_diff($checks, $checked));
+            if ($fresh !== []) {
+                $condition = \implode(' || ', $fresh);
+            }
+            \array_push($checked, ...$checks);
             \array_push($expected, ...$what);
             $lines[] = ($index === 0 ? 'if (' : '} elseif (') . $condition . ') {';
             \array_push($lines, ...self::indent($this->body($alternative, $in, $out)));
@@ -262,6 +295,20 @@ final class Guard
         }
 
         return [\implode(' || ', \array_values(\array_unique($checks))), $expected];
+    }
+
+    /**
+     * A shape's JSON types in words, for a failure message.
+     *
+     * @return list<string>
+     */
+    private static function expected(Shape $shape): array
+    {
+        if ($shape->kind === ShapeKind::Choice) {
+            return \array_merge(...\array_map(self::expected(...), $shape->alternatives));
+        }
+
+        return self::condition($shape, '$value')[1];
     }
 
     /** @param list<string> $choices */

@@ -10,6 +10,9 @@ takes it and reports a warning through `Generator::warnings()` instead:
 - an alias of a multi-method action that collides with another action's name leaves that method
   out;
 - a JSON:API request body offered beside raw ones generates the document input alone;
+- a filter taken only as a `filter[<key>][]` list is left out;
+- an action whose request is a document of top-level `meta` alone is called with no body, and is
+  reported when that `meta` has a required member;
 - an action whose `200` and `201` documents name different types is typed by the `200`.
 
 An enum component whose name is not a usable PHP class name, an error code whose class name is not

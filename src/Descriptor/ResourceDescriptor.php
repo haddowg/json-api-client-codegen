@@ -30,6 +30,8 @@ final class ResourceDescriptor
      * @param array<string, DeclaredLinkDescriptor> $links       the links the type declares, in document order
      * @param list<SortFamilyDescriptor>         $sortFamilies the families of sort keys the collection matches by prefix
      * @param list<string>                       $deprecatedSorts the sort keys the collection marks deprecated, unsigned
+     * @param bool                               $createdByActionOnly whether the create members come from an action's body, the type having no create endpoint
+     * @param bool                               $rendered   false for a type no response renders, which the document gives no resource schema
      */
     public function __construct(
         public readonly string $type,
@@ -52,6 +54,8 @@ final class ResourceDescriptor
         public readonly array $links = [],
         public readonly array $sortFamilies = [],
         public readonly array $deprecatedSorts = [],
+        public readonly bool $createdByActionOnly = false,
+        public readonly bool $rendered = true,
     ) {}
 
     /**
@@ -68,6 +72,15 @@ final class ResourceDescriptor
         $known = \array_values(\array_intersect($this->memberOrder, $names));
 
         return [...$known, ...\array_values(\array_diff($names, $known))];
+    }
+
+    /**
+     * Whether the type has create forms: it can be created at its collection, or an action takes
+     * its create document as a body.
+     */
+    public function creatable(): bool
+    {
+        return $this->createdByActionOnly || $this->operation(OperationKind::Create) !== null;
     }
 
     public function operation(OperationKind $kind): ?OperationDescriptor

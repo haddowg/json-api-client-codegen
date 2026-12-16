@@ -7,6 +7,7 @@ namespace haddowg\JsonApiCodegen\Emit\Writes;
 use haddowg\JsonApiCodegen\Descriptor\ApiDescriptor;
 use haddowg\JsonApiCodegen\Descriptor\Cardinality;
 use haddowg\JsonApiCodegen\Descriptor\ClientIdPolicy;
+use haddowg\JsonApiCodegen\Descriptor\LinkageNarrowing;
 use haddowg\JsonApiCodegen\Descriptor\OperationKind;
 use haddowg\JsonApiCodegen\Descriptor\ResourceDescriptor;
 use haddowg\JsonApiCodegen\Descriptor\WriteAttributeDescriptor;
@@ -34,9 +35,9 @@ final class WriteModel
 
     public static function of(ApiDescriptor $api, ResourceDescriptor $resource): self
     {
-        $create = $resource->operation(OperationKind::Create) === null
+        $create = !$resource->creatable()
             ? null
-            : self::members($api, $resource, $resource->createAttributes, $resource->createRelations);
+            : self::members($api, $resource, $resource->createAttributes, $resource->createRelations, true);
         $update = $resource->operation(OperationKind::Update) === null
             ? null
             : self::members($api, $resource, $resource->updateAttributes, $resource->updateRelations, false);
@@ -96,8 +97,9 @@ final class WriteModel
      *
      * @return list<WriteMember>
      */
-    private static function members(ApiDescriptor $api, ResourceDescriptor $resource, array $attributes, array $relations, bool $honourRequired = true): array
+    private static function members(ApiDescriptor $api, ResourceDescriptor $resource, array $attributes, array $relations, bool $create): array
     {
+        $honourRequired = $create;
         $type = $resource->type;
         $members = [];
 
@@ -129,6 +131,12 @@ final class WriteModel
             $union = self::union($native);
             $docUnion = self::union($docs);
             $toMany = $relation->cardinality === Cardinality::Many;
+            // Each write narrows a to-one on its own, so a narrowed member spells its type out
+            // where the other write may still name the relation's shared input alias.
+            $narrowing = $toMany ? LinkageNarrowing::None : ($create ? $relation->createLinkage : $relation->updateLinkage);
+            if ($narrowing === LinkageNarrowing::NullOnly) {
+                $union = $docUnion = 'null';
+            }
 
             $members[] = new WriteMember(
                 $name,
@@ -136,16 +144,22 @@ final class WriteModel
                 self::setter($name),
                 true,
                 false,
-                !$toMany,
+                !$toMany && $narrowing === LinkageNarrowing::None,
                 $toMany ? 'array' : $union,
                 $toMany ? 'list<' . $docUnion . '>' : $docUnion,
                 $toMany ? 'list<' . $docUnion . '>' : $docUnion,
-                Naming::alias($type, Naming::pascal($name) . 'Input'),
+                $narrowing === LinkageNarrowing::None ? Naming::alias($type, Naming::pascal($name) . 'Input') : $docUnion,
                 Coercion::None,
                 null,
                 null,
                 $toMany,
+                match ($narrowing) {
+                    LinkageNarrowing::NullOnly => 'The server lets ' . ($create ? 'a create' : 'an update') . ' clear this relation and never point it at a resource, so it takes `null` alone.',
+                    LinkageNarrowing::NonNull => 'The server never lets ' . ($create ? 'a create' : 'an update') . ' clear this relation, so it takes no `null`.',
+                    LinkageNarrowing::None => null,
+                },
                 deprecated: $relation->deprecated,
+                sharedInput: $narrowing === LinkageNarrowing::None,
             );
         }
 

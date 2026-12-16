@@ -10,7 +10,6 @@ use haddowg\JsonApiCodegen\Descriptor\ActionOutput;
 use haddowg\JsonApiCodegen\Descriptor\ActionSafety;
 use haddowg\JsonApiCodegen\Descriptor\ActionScope;
 use haddowg\JsonApiCodegen\Descriptor\Cardinality;
-use haddowg\JsonApiCodegen\Descriptor\OperationKind;
 use haddowg\JsonApiCodegen\Descriptor\RawMediaDescriptor;
 use haddowg\JsonApiCodegen\Descriptor\RawMediaKind;
 use haddowg\JsonApiCodegen\Descriptor\ValueSchema;
@@ -705,7 +704,7 @@ final class ActionSource
     {
         $input = $action->inputType;
         $resource = $input === null ? null : $type->api->resource($input);
-        if ($input === null || $resource === null || $resource->operation(OperationKind::Create) === null) {
+        if ($input === null || $resource === null || !$resource->creatable()) {
             throw new \LogicException(\sprintf('The action "%s" of "%s" takes a JSON:API body of type "%s", which has no create forms to take it in.', $action->name, $type->type(), $input ?? 'unknown'));
         }
 

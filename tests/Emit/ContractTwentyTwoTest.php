@@ -36,15 +36,18 @@ final class ContractTwentyTwoTest extends TestCase
 
         self::assertSame([
             'public function subtitle(): ?string',
+            'public function approvedBy(): ?array',
             'public function formerAuthorRef(): ?Identifier',
             'public function hasFormerAuthor(): bool',
             'public function retract(): void',
             'public function related(): ?People',
             'public function subtitle(string $subtitle): self',
+            'public function approvedBy(?array $approvedBy): self',
             'public function formerAuthor(Created|Identifier|People|null $formerAuthor): self',
             'public function whereState(string $value): static',
             'public function sortByLegacy(string $suffix, bool $descending = false): static',
             'public function subtitle(string $subtitle): self',
+            'public function approvedBy(?array $approvedBy): self',
             'public function formerAuthor(Created|Identifier|People|null $formerAuthor): self',
         ], $articles);
     }

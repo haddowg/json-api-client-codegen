@@ -36,12 +36,12 @@ final class ContractTwelveTest extends TestCase
 {
     private const array VIDEO_CREATE = ['paths', '/videos', 'post', 'requestBody', 'content', 'application/vnd.api+json', 'example'];
 
-    public function testTheWitnessCarriesExamplesAndIsAContractThisCodegenReads(): void
+    public function testTheWitnessCarriesExamplesAndIsNewerThanThisCodegenReads(): void
     {
         $document = SpecDocument::fromJson(self::json(), 'the witness');
 
-        self::assertSame(26, $document->contract());
-        self::assertNull(ContractCompatibility::check($document->contract()));
+        self::assertSame(54, $document->contract());
+        self::assertNotNull(ContractCompatibility::check($document->contract()));
     }
 
     public function testAnOperationCarriesItsRequestAndSuccessResponseExamples(): void

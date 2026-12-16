@@ -41,12 +41,12 @@ final class ContractSeventeenTest extends TestCase
         ],
     ];
 
-    public function testTheWitnessIsAContractThisCodegenReads(): void
+    public function testTheWitnessIsNewerThanThisCodegenReads(): void
     {
         $document = SpecDocument::fromJson(self::json(), 'the witness');
 
-        self::assertSame(26, $document->contract());
-        self::assertNull(ContractCompatibility::check($document->contract()));
+        self::assertSame(54, $document->contract());
+        self::assertNotNull(ContractCompatibility::check($document->contract()));
     }
 
     public function testAnActionAnsweringOnlyWithAUrlCarriesItsMediaType(): void

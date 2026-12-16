@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace haddowg\JsonApiCodegen\Emit\Surface;
 
 use haddowg\JsonApiCodegen\Descriptor\Cardinality;
+use haddowg\JsonApiCodegen\Descriptor\LinkageNarrowing;
 use haddowg\JsonApiCodegen\Descriptor\OperationDescriptor;
 use haddowg\JsonApiCodegen\Descriptor\PivotFieldDescriptor;
 use haddowg\JsonApiCodegen\Descriptor\RelationDescriptor;
@@ -288,9 +289,13 @@ final class RelationSource
 
         if ($verb === RelationVerb::Set) {
             $param = null;
-            $signature = $members . '|null $target';
+            // The relationship `PATCH` narrows the linkage it takes, as the update request does.
+            [$signature, $summary] = match ($relation->setLinkage) {
+                LinkageNarrowing::NullOnly => ['null $target', 'Clear the relationship. The server never lets it point at another resource, so this takes `null` alone.'],
+                LinkageNarrowing::NonNull => [$members . ' $target', 'Point the relationship at another resource. The server never lets it be cleared, so this takes no `null`.'],
+                LinkageNarrowing::None => [$members . '|null $target', 'Point the relationship at another resource, or at nothing.'],
+            };
             $data = $coerce . '::linkage($target)';
-            $summary = 'Point the relationship at another resource, or at nothing.';
         } else {
             $memberType = $edge ?? $members;
             $param = '@param list<' . $memberType . '> $' . $variable;

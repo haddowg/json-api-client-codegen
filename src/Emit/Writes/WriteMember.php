@@ -14,7 +14,8 @@ use haddowg\JsonApiCodegen\Emit\Php;
  * `list<Identifier|Track>`). `$aliasDoc` is the same type written with the resource class's
  * shape alias where one exists, for classes that import it. `$input` is the type the array door
  * accepts, which is looser for dates and enums. `$prose` states the constraints no type
- * expresses, for the member's setter.
+ * expresses, for the member's setter. `$sharedInput` is false for a relation whose write narrows
+ * its linkage, which then spells `$input` out instead of naming the relation's input alias.
  */
 final class WriteMember
 {
@@ -36,6 +37,7 @@ final class WriteMember
         public readonly ?string $prose = null,
         public readonly bool $intEnum = false,
         public readonly bool $deprecated = false,
+        public readonly bool $sharedInput = true,
     ) {}
 
     /**
@@ -89,6 +91,9 @@ final class WriteMember
     {
         if ($base === 'mixed') {
             return 'mixed';
+        }
+        if ($base === 'null') {
+            return $missing ? 'Missing|null' : 'null';
         }
         if (!$missing && $nullable && $short && !\str_contains($base, '|')) {
             return '?' . $base;

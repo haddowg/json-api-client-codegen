@@ -27,8 +27,8 @@ final class UndiscriminatedUnionTypes
         assertType(ArticleShapeCircle::class . '|' . ArticleShapeRectangle::class . '|null', $shape);
 
         return match (true) {
-            $shape instanceof ArticleShapeCircle => $shape->radius,
-            $shape instanceof ArticleShapeRectangle => $shape->width * $shape->height,
+            $shape instanceof ArticleShapeCircle => $shape->radius ?? 0,
+            $shape instanceof ArticleShapeRectangle => ($shape->width ?? 0) * ($shape->height ?? 0),
             default => 0,
         };
     }

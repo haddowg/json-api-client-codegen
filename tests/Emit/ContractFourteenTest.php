@@ -39,12 +39,12 @@ final class ContractFourteenTest extends TestCase
 
     private const array IMAGE_LINKS = ['components', 'schemas', 'ImagesResourceLinks', 'allOf', 1, 'properties'];
 
-    public function testTheWitnessIsAContractThisCodegenReads(): void
+    public function testTheWitnessIsNewerThanThisCodegenReads(): void
     {
         $document = SpecDocument::fromJson(self::json(), 'the witness');
 
-        self::assertSame(26, $document->contract());
-        self::assertNull(ContractCompatibility::check($document->contract()));
+        self::assertSame(54, $document->contract());
+        self::assertNotNull(ContractCompatibility::check($document->contract()));
     }
 
     public function testALinkObjectIsReadWithItsStaticMembersAndMeta(): void

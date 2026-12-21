@@ -115,6 +115,14 @@ through `Generator::warnings()`. This is the one deliberate exception to "unread
   literal type or shape key) inside a docblock, and `Identifier` before it becomes a name. Never
   escape at the call site.
 
+## Names in docs, tests and fixtures
+
+These packages are public. Write new docs, tests and fixtures in the music catalog's domain or
+another neutral one. Never copy names or shapes from a real application you have seen in a bug
+report or in its code: its entities, types, fields or routes. Some older docs and tests use an
+advertising vocabulary (agencies, advertisers, publishers, user companies). Leave those as they
+are, but don't add to them.
+
 ## Working with the siblings
 
 `../json-api-client` is where the generated code's runtime lives, so a change to an emitted
